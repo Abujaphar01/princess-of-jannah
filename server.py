@@ -136,6 +136,22 @@ def background_fallback_reserve_maintainer(target_fallback: int = 4):
         time.sleep(1800)
 
 
+def background_studio_queue_upgrader():
+    """
+    Upgrades any pending Facebook-sourced videos in data/queue.json to the full
+    Princess of Jannah Studio Frame + Halal Vocal Remaster (studio_v3_mastered) on startup.
+    """
+    from viral_growth import optimize_existing_queue
+
+    time.sleep(8)
+    try:
+        count = optimize_existing_queue()
+        if count:
+            append_server_log(f"[STUDIO REMASTER] Verified/upgraded {count} pending queue item(s) to Studio Frame HD.")
+    except Exception as e:
+        append_server_log(f"[STUDIO REMASTER WARN] {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Unified 24/7 Cloud Mode:
@@ -151,6 +167,8 @@ async def lifespan(app: FastAPI):
     t_fb.start()
     t_inv = threading.Thread(target=background_reaction_invite_watcher, daemon=True)
     t_inv.start()
+    t_stu = threading.Thread(target=background_studio_queue_upgrader, daemon=True)
+    t_stu.start()
     yield
 
 

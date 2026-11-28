@@ -293,10 +293,21 @@ def build_viral_caption(
 # 2. FFMPEG 0.0s HOOK & VOICE CLARITY MASTERING
 # =====================================================================
 
-def _probe_video_dimensions(ffmpeg_exe: str, video_path: Path) -> tuple[int, int]:
+def is_facebook_source_url(url: str) -> bool:
     """
-    Probes (width, height) of the video stream via FFmpeg stderr.
+    Returns True if a URL originates from Facebook (facebook.com, fb.watch, fb.gg),
+    triggering full Studio Canvas Frame + Halal Vocal Remaster to defeat Meta TMK+PDQF duplicate throttling.
     """
+    low = (url or "").lower()
+    return any(domain in low for domain in ("facebook.com", "fb.watch", "fb.gg"))
+
+
+def _probe_video_info(ffmpeg_exe: str, video_path: Path) -> tuple[int, int, bool]:
+    """
+    Probes (width, height, has_audio) of the video file via FFmpeg stderr.
+    """
+    w, h = 720, 1280
+    has_audio = False
     try:
         probe = subprocess.run(
             [ffmpeg_exe, "-i", str(video_path)],
@@ -304,26 +315,216 @@ def _probe_video_dimensions(ffmpeg_exe: str, video_path: Path) -> tuple[int, int
             text=True,
             timeout=15,
         )
-        for line in (probe.stderr or "").splitlines():
+        stderr = probe.stderr or ""
+        has_audio = "Audio:" in stderr
+        for line in stderr.splitlines():
             if "Video:" in line:
                 m = re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)
                 if m:
-                    return int(m.group(1)), int(m.group(2))
+                    w, h = int(m.group(1)), int(m.group(2))
+                    break
     except Exception:
         pass
-    return 720, 1280
+    return w, h, has_audio
 
 
-def master_video_for_retention(video_path: str | Path, is_shared_link: bool = False) -> bool:
+def _probe_video_dimensions(ffmpeg_exe: str, video_path: Path) -> tuple[int, int]:
+    w, h, _ = _probe_video_info(ffmpeg_exe, video_path)
+    return w, h
+
+
+def _load_studio_font(size: int, bold: bool = True):
+    from PIL import ImageFont
+
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ]
+    )
+    for fp in candidates:
+        if Path(fp).exists():
+            try:
+                return ImageFont.truetype(fp, size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _extract_banner_headline(caption_text: str, scholar_name: str = "") -> str:
     """
-    Runs an automated FFmpeg mastering & anti-duplicate refresh pass (keeping full video length!):
-    1. Strips all hidden social-platform metadata & chapters (-map_metadata -1 -map_chapters -1).
-    2. Trims dead opening silence so speech starts cleanly at 0.0s.
-    3. Applies 85Hz high-pass filter, +2dB 3kHz vocal clarity boost, and dynamic loudness leveling
-       (plus a subtle 1.5% acoustic timing refresh on re-shared clips).
-    4. Reframes re-shared clips with a subtle 4% center crop, crisp Lanczos HD scaling (720p-1080p),
-       and gentle contrast/saturation polish so Meta's vPDQ filter treats them as fresh HD media.
-    Safely falls back to the original file if anything fails.
+    Extracts a clean, emoji-free Hausa headline (supporting full Hausa Latin ɓ, ɗ, ƙ, ƴ)
+    for the top Studio Frame banner so TrueType fonts never render missing-glyph boxes.
+    """
+    raw = ""
+    for line in (caption_text or "").splitlines():
+        s = re.sub(r"https?://\S+|#\S+", "", line).strip()
+        # Strip emojis / pictographs while preserving ASCII + Latin Extended (Hausa hooked letters) + smart quotes
+        s = "".join(
+            ch for ch in s
+            if ord(ch) < 0x0250 or ch in "ɓƁɗƊƙƘƴƳ’‘“”—–-"
+        )
+        s = re.sub(r"\s+", " ", s).strip(" -_|:,.*•")
+        if sum(1 for c in s if c.isalpha()) >= 8:
+            raw = s
+            break
+
+    if not raw:
+        clean_sch = re.sub(r"\s*\(rahimahullah\)\s*", "", scholar_name or "", flags=re.IGNORECASE).strip()
+        if clean_sch and clean_sch not in ("Authentic Islamic Scholar", "Maluman Sunnah"):
+            raw = f"Tunatarwa daga {clean_sch}"
+        else:
+            raw = "Tunatarwa Mai Ratsa Zuciya"
+
+    # Trim cleanly at ~68 chars max across 2 lines
+    if len(raw) > 68:
+        cut = raw[:66].rsplit(" ", 1)[0]
+        raw = f"{cut}..."
+    return raw
+
+
+def _wrap_text_lines(draw, text: str, font, max_width: int, max_lines: int = 2) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines = []
+    cur = words[0]
+    for w in words[1:]:
+        test = f"{cur} {w}"
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = w
+            if len(lines) >= max_lines - 1:
+                break
+    remaining_idx = sum(len(l.split()) for l in lines) + len(cur.split())
+    if remaining_idx < len(words):
+        rest = " ".join([cur, *words[remaining_idx:]])
+        full_bbox = draw.textbbox((0, 0), rest, font=font)
+        if (full_bbox[2] - full_bbox[0]) <= max_width:
+            cur = rest
+        else:
+            while len(rest) > 10:
+                bbox = draw.textbbox((0, 0), rest + "...", font=font)
+                if (bbox[2] - bbox[0]) <= max_width:
+                    cur = rest + "..."
+                    break
+                rest = rest.rsplit(" ", 1)[0]
+    lines.append(cur)
+    return lines[:max_lines]
+
+
+def _render_studio_overlay_png(
+    out_png: Path,
+    vx: int,
+    vy: int,
+    vw: int,
+    vh: int,
+    headline: str,
+) -> bool:
+    """
+    Renders a crisp 720x1280 RGBA transparent broadcast Studio Frame PNG:
+    - Top obsidian-emerald gradient header with gold 'PRINCESS OF JANNAH' pill + bold Hausa headline
+    - Warm gold hairline frame around the central HD video viewport (vx, vy, vw, vh)
+    - Bottom studio follow bar ('Ku biyo shafin Princess of Jannah don karin tunatarwa')
+    """
+    try:
+        from PIL import Image, ImageDraw
+
+        W, H = 720, 1280
+        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+
+        # Top & bottom smooth studio vignette bands outside the video viewport
+        top_end = max(190, vy)
+        for y in range(top_end):
+            alpha = int(215 - (95 * (y / max(1, top_end))))
+            draw.line([(0, y), (W, y)], fill=(8, 22, 18, max(90, alpha)))
+
+        bot_start = min(1150, vy + vh)
+        for y in range(bot_start, H):
+            prog = (y - bot_start) / max(1, H - bot_start)
+            alpha = int(110 + 115 * prog)
+            draw.line([(0, y), (W, y)], fill=(8, 22, 18, min(230, alpha)))
+
+        # Gold pill badge at top: PRINCESS OF JANNAH
+        badge_font = _load_studio_font(20, bold=True)
+        badge_text = "PRINCESS OF JANNAH"
+        bb = draw.textbbox((0, 0), badge_text, font=badge_font)
+        bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+        px1 = (W - bw) // 2 - 22
+        px2 = (W + bw) // 2 + 22
+        py1, py2 = 28, 70
+        draw.rounded_rectangle([px1, py1, px2, py2], radius=21, fill=(12, 36, 29, 238), outline=(212, 175, 55, 245), width=2)
+        draw.text(((W - bw) // 2, py1 + (py2 - py1 - bh) // 2 - bb[1]), badge_text, font=badge_font, fill=(238, 204, 92, 255))
+
+        # Bold Hausa Topic Headline (1-2 lines centered below badge)
+        title_font = _load_studio_font(28, bold=True)
+        lines = _wrap_text_lines(draw, headline, title_font, max_width=648, max_lines=2)
+        line_h = 36
+        total_th = len(lines) * line_h
+        start_ty = 82 + max(0, (vy - 92 - total_th) // 2)
+        for i, ln in enumerate(lines):
+            lb = draw.textbbox((0, 0), ln, font=title_font)
+            lw = lb[2] - lb[0]
+            tx = (W - lw) // 2
+            ty = start_ty + i * line_h
+            draw.text((tx + 2, ty + 2), ln, font=title_font, fill=(0, 0, 0, 210))
+            draw.text((tx, ty), ln, font=title_font, fill=(250, 252, 255, 255))
+
+        # Gold Studio Border around the video viewport
+        draw.rectangle([vx - 3, vy - 3, vx + vw + 2, vy + vh + 2], outline=(0, 0, 0, 170), width=5)
+        draw.rectangle([vx - 2, vy - 2, vx + vw + 1, vy + vh + 1], outline=(212, 175, 55, 230), width=3)
+
+        # Bottom Follow Reminder Pill
+        foot_font = _load_studio_font(19, bold=True)
+        foot_text = "Ku biyo shafin Princess of Jannah don karin tunatarwa"
+        fb = draw.textbbox((0, 0), foot_text, font=foot_font)
+        fw, fh = fb[2] - fb[0], fb[3] - fb[1]
+        fy1 = max(vy + vh + 24, 1178)
+        fy2 = min(H - 22, fy1 + 44)
+        fx1 = (W - fw) // 2 - 20
+        fx2 = (W + fw) // 2 + 20
+        draw.rounded_rectangle([fx1, fy1, fx2, fy2], radius=22, fill=(10, 30, 24, 225), outline=(212, 175, 55, 165), width=2)
+        draw.text(((W - fw) // 2, fy1 + (fy2 - fy1 - fh) // 2 - fb[1]), foot_text, font=foot_font, fill=(242, 245, 248, 250))
+
+        img.save(out_png, format="PNG")
+        return out_png.exists()
+    except Exception as e:
+        print(f"[!] Studio overlay PNG render warning: {e}")
+        return False
+
+
+def master_video_for_retention(
+    video_path: str | Path,
+    is_shared_link: bool = False,
+    source_url: str = "",
+    caption_text: str = "",
+    scholar_name: str = "",
+) -> bool:
+    """
+    Runs automated FFmpeg mastering (preserving full video duration!):
+    - If `source_url` is a copied Facebook link (`facebook.com` / `fb.watch`):
+      Applies the full 4-Layer 'Princess of Jannah Studio Remaster':
+        1. 720x1280 Studio Canvas (blurred emerald-dark motion background + 6% top/bottom watermark trim
+           + centered HD viewport + crisp Pillow 'PRINCESS OF JANNAH' & Hausa headline frame)
+           — never mirror-flips so right-hand Sunnah gestures & Arabic text remain accurate!
+        2. 100% Halal Studio Vocal Remaster (+3% vocal presence pitch/rate lift + +2% cadence +
+           18ms studio booth acoustic warmth + 3kHz speech EQ + loudness leveling, zero music)
+        3. Full MP4 metadata/chapter wipe + fresh 48-frame GOP keyframe structure.
+    - For off-Facebook clips (YouTube, TikTok, Instagram, direct uploads):
+      Applies crisp 720p-1080p HD scaling, metadata strip, 0.0s silence trim, and broadcast voice EQ.
     """
     target = Path(video_path)
     if not target.exists() or not target.is_file():
@@ -334,75 +535,147 @@ def master_video_for_retention(video_path: str | Path, is_shared_link: bool = Fa
         print("[!] FFmpeg binary not found; skipping audio/retention mastering.")
         return False
 
-    orig_w, orig_h = _probe_video_dimensions(ffmpeg_exe, target)
-    if orig_w <= orig_h:
-        # Vertical 9:16 or square 1:1 -> ensure at least crisp 720p width (capped at 1080p)
-        target_w = min(1080, max(720, (orig_w // 2) * 2))
-    else:
-        # Horizontal 16:9 -> ensure at least 1280p width (capped at 1920p)
-        target_w = min(1920, max(1280, (orig_w // 2) * 2))
-    target_h = max(2, (round(target_w * orig_h / max(1, orig_w)) // 2) * 2)
-
-    if is_shared_link:
-        video_filter = (
-            f"crop=trunc(iw*0.96/2)*2:trunc(ih*0.96/2)*2:(iw-trunc(iw*0.96/2)*2)/2:(ih-trunc(ih*0.96/2)*2)/2,"
-            f"scale={target_w}:{target_h}:flags=lanczos,"
-            f"unsharp=3:3:0.3:3:3:0.0,"
-            f"eq=contrast=1.03:saturation=1.05:brightness=0.005,"
-            f"format=yuv420p"
-        )
-        audio_filter = (
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB,"
-            "highpass=f=85,"
-            "equalizer=f=3000:width_type=h:width=1000:g=2,"
-            "dynaudnorm=f=150:g=15,"
-            "atempo=1.015"
-        )
-    else:
-        video_filter = (
-            f"scale={target_w}:{target_h}:flags=lanczos,"
-            f"eq=contrast=1.02:saturation=1.03,"
-            f"format=yuv420p"
-        )
-        audio_filter = (
-            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB,"
-            "highpass=f=85,"
-            "equalizer=f=3000:width_type=h:width=1000:g=2,"
-            "dynaudnorm=f=150:g=15"
-        )
-
+    orig_w, orig_h, has_audio = _probe_video_info(ffmpeg_exe, target)
+    use_fb_studio = is_facebook_source_url(source_url)
     temp_out = target.with_suffix(".mastered.mp4")
-    cmd = [
-        ffmpeg_exe,
-        "-y",
-        "-i",
-        str(target),
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-vf",
-        video_filter,
-        "-af",
-        audio_filter,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "22",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-movflags",
-        "+faststart",
-        str(temp_out),
-    ]
+    overlay_png = target.with_suffix(".studio_overlay.png")
 
     try:
-        print(f"[*] Mastering HD video ({orig_w}x{orig_h} -> {target_w}w) & retention audio for: {target.name} ...")
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=420)
+        if use_fb_studio:
+            # Compute viewport inside 720x1280 Studio Canvas (header 0..212, footer 1152..1280)
+            aspect = orig_h / max(1, orig_w)
+            if aspect > 1.18:
+                vw, vh = 664, 924
+                vx, vy = 28, 214
+                fg_scale = f"scale={vw}:{vh}:force_original_aspect_ratio=increase:flags=lanczos,crop={vw}:{vh}"
+            elif aspect >= 0.82:
+                vw, vh = 664, 664
+                vx, vy = 28, 344
+                fg_scale = f"scale={vw}:{vh}:force_original_aspect_ratio=increase:flags=lanczos,crop={vw}:{vh}"
+            else:
+                vw = 676
+                eff_aspect = (orig_h * 0.88) / max(1, orig_w * 0.94)
+                vh = max(380, min(640, (round(vw * eff_aspect) // 2) * 2))
+                vx = (720 - vw) // 2
+                vy = 214 + (924 - vh) // 2
+                fg_scale = f"scale={vw}:{vh}:flags=lanczos"
+
+            headline = _extract_banner_headline(caption_text, scholar_name)
+            has_overlay = _render_studio_overlay_png(overlay_png, vx, vy, vw, vh, headline)
+
+            fg_chain = (
+                f"crop=trunc(iw*0.94/2)*2:trunc(ih*0.88/2)*2:(iw-trunc(iw*0.94/2)*2)/2:(ih-trunc(ih*0.88/2)*2)/2,"
+                f"{fg_scale},"
+                f"colorbalance=rs=0.03:gs=0.01:bs=-0.02,"
+                f"eq=contrast=1.04:saturation=1.06,"
+                f"unsharp=3:3:0.3:3:3:0.0"
+            )
+            bg_chain = (
+                "scale=720:1280:force_original_aspect_ratio=increase:flags=fast_bilinear,"
+                "crop=720:1280,"
+                "boxblur=24:4,"
+                "colorbalance=rs=-0.05:gs=0.04:bs=-0.02,"
+                "eq=brightness=-0.34:saturation=0.80"
+            )
+
+            if has_overlay:
+                filter_complex = (
+                    f"[0:v]{bg_chain}[bg];"
+                    f"[0:v]{fg_chain}[fg];"
+                    f"[bg][fg]overlay={vx}:{vy}:shortest=1[ comp ];"
+                    f"[ comp ][1:v]overlay=0:0:format=auto,format=yuv420p[vout]"
+                ).replace("[ comp ]", "[comp]")
+                inputs = ["-i", str(target), "-i", str(overlay_png)]
+            else:
+                filter_complex = (
+                    f"[0:v]{bg_chain}[bg];"
+                    f"[0:v]{fg_chain}[fg];"
+                    f"[bg][fg]overlay={vx}:{vy},format=yuv420p[vout]"
+                )
+                inputs = ["-i", str(target)]
+
+            audio_args = []
+            if has_audio:
+                fb_af = (
+                    "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB,"
+                    "highpass=f=85,"
+                    "aresample=44100,"
+                    "asetrate=44100*1.03,"
+                    "aresample=44100,"
+                    "atempo=1.02,"
+                    "aecho=0.8:0.88:18:0.10,"
+                    "equalizer=f=3000:width_type=h:width=1000:g=2,"
+                    "dynaudnorm=f=150:g=15"
+                )
+                audio_args = ["-map", "0:a:0", "-af", fb_af, "-c:a", "aac", "-b:a", "192k"]
+
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                *inputs,
+                "-map_metadata", "-1",
+                "-map_chapters", "-1",
+                "-filter_complex", filter_complex,
+                "-map", "[vout]",
+                *audio_args,
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "22",
+                "-g", "48",
+                "-keyint_min", "48",
+                "-movflags", "+faststart",
+                str(temp_out),
+            ]
+            print(f"[*] Applying Princess of Jannah Studio Frame + Halal Vocal Remaster ({orig_w}x{orig_h} -> 720x1280) for: {target.name} ...")
+        else:
+            if orig_w <= orig_h:
+                target_w = min(1080, max(720, (orig_w // 2) * 2))
+            else:
+                target_w = min(1920, max(1280, (orig_w // 2) * 2))
+            target_h = max(2, (round(target_w * orig_h / max(1, orig_w)) // 2) * 2)
+
+            if is_shared_link:
+                video_filter = (
+                    f"crop=trunc(iw*0.96/2)*2:trunc(ih*0.96/2)*2:(iw-trunc(iw*0.96/2)*2)/2:(ih-trunc(ih*0.96/2)*2)/2,"
+                    f"scale={target_w}:{target_h}:flags=lanczos,"
+                    f"unsharp=3:3:0.3:3:3:0.0,"
+                    f"eq=contrast=1.03:saturation=1.05:brightness=0.005,"
+                    f"format=yuv420p"
+                )
+            else:
+                video_filter = (
+                    f"scale={target_w}:{target_h}:flags=lanczos,"
+                    f"eq=contrast=1.02:saturation=1.03,"
+                    f"format=yuv420p"
+                )
+
+            audio_args = []
+            if has_audio:
+                std_af = (
+                    "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB,"
+                    "highpass=f=85,"
+                    "equalizer=f=3000:width_type=h:width=1000:g=2,"
+                    "dynaudnorm=f=150:g=15"
+                )
+                audio_args = ["-af", std_af, "-c:a", "aac", "-b:a", "192k"]
+
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i", str(target),
+                "-map_metadata", "-1",
+                "-map_chapters", "-1",
+                "-vf", video_filter,
+                *audio_args,
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "22",
+                "-movflags", "+faststart",
+                str(temp_out),
+            ]
+            print(f"[*] Mastering HD video ({orig_w}x{orig_h} -> {target_w}x{target_h}) & retention audio for: {target.name} ...")
+
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 50_000:
             temp_out.replace(target)
             print(f"[+] Mastering complete: {target.name} ({target.stat().st_size / (1024*1024):.2f} MB)")
@@ -410,13 +683,16 @@ def master_video_for_retention(video_path: str | Path, is_shared_link: bool = Fa
         else:
             if temp_out.exists():
                 temp_out.unlink(missing_ok=True)
-            print(f"[!] FFmpeg mastering returned non-zero ({res.returncode}): {(res.stderr or '')[-250:]}")
+            print(f"[!] FFmpeg mastering returned non-zero ({res.returncode}): {(res.stderr or '')[-300:]}")
             return False
     except Exception as e:
         if temp_out.exists():
             temp_out.unlink(missing_ok=True)
         print(f"[!] FFmpeg mastering exception ({e}), keeping original video.")
         return False
+    finally:
+        if overlay_png.exists():
+            overlay_png.unlink(missing_ok=True)
 
 
 # =====================================================================
@@ -697,13 +973,37 @@ def optimize_existing_queue() -> int:
             item["viral_archetype"] = idx % 4
             print(f"[+] Upgraded caption for [{item['id']}] ({scholar.get('name')}) -> Archetype #{idx % 4}")
 
-        # 2. Run FFmpeg HD & retention mastering if not yet v2-mastered
+        # 2. Run FFmpeg Studio Frame / HD retention mastering if not yet mastered at latest version
         vpath = item.get("video_path", "")
-        master_key = "hd_v2_mastered" if is_shared else "audio_mastered"
-        if vpath and Path(vpath).exists() and not item.get(master_key):
-            if master_video_for_retention(vpath, is_shared_link=is_shared):
-                item["audio_mastered"] = True
-                item[master_key] = True
+        src_url = item.get("source_url", "")
+        is_fb_src = is_facebook_source_url(src_url)
+        master_key = "studio_v3_mastered" if is_fb_src else ("hd_v2_mastered" if is_shared else "audio_mastered")
+
+        if vpath and not item.get(master_key):
+            local_v = Path(vpath)
+            if not local_v.exists():
+                from config import MEDIA_DIR
+                local_v = MEDIA_DIR / Path(vpath).name
+            # If upgrading an already v2-mastered Facebook clip to Studio Frame v3, re-fetch clean source first
+            # so crop/audio shifts are never stacked twice
+            if is_fb_src and item.get("hd_v2_mastered") and src_url.startswith("http"):
+                from downloader import download_media_to_path
+                download_media_to_path(src_url, local_v)
+
+            if local_v.exists():
+                if master_video_for_retention(
+                    local_v,
+                    is_shared_link=is_shared,
+                    source_url=src_url,
+                    caption_text=item.get("caption", ""),
+                    scholar_name=item.get("scholar", ""),
+                ):
+                    item["audio_mastered"] = True
+                    item["hd_v2_mastered"] = True
+                    if is_fb_src:
+                        item["studio_v3_mastered"] = True
+                    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
+                        json.dump(queue, f, indent=2, ensure_ascii=False)
 
         upgraded += 1
 

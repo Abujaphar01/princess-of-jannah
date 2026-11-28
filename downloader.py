@@ -437,10 +437,7 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
     if not download_media_to_path(target_url, output_path):
         return None
 
-    # Viral Social Media Expert Mastering: 0.0s hook silence trimming + voice clarity EQ & loudness boost
-    from viral_growth import build_viral_caption, master_video_for_retention
-
-    audio_mastered = master_video_for_retention(output_path, is_shared_link=is_shared_link)
+    from viral_growth import build_viral_caption, master_video_for_retention, is_facebook_source_url
 
     base_caption = clean_caption(
         title,
@@ -458,6 +455,14 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
             is_shared_link=False,
         )
 
+    audio_mastered = master_video_for_retention(
+        output_path,
+        is_shared_link=is_shared_link,
+        source_url=webpage_url,
+        caption_text=caption,
+        scholar_name=scholar["name"] if scholar else "",
+    )
+
     item = {
         "id": unique_id,
         "source_video_id": source_video_id,
@@ -470,6 +475,7 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
         "is_shared_link": is_shared_link,
         "audio_mastered": audio_mastered,
         "hd_v2_mastered": audio_mastered,
+        "studio_v3_mastered": bool(audio_mastered and is_facebook_source_url(webpage_url)),
         "added_at": now_wat().isoformat(),
         "status": "pending",
     }

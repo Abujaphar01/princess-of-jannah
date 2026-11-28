@@ -1,9 +1,10 @@
 # Dockerfile for Princess of Jannah 24/7 Cloud Production Engine
 FROM python:3.11-slim
 
-# Install system dependencies (FFmpeg for video mastering, curl, git, ca-certificates, Node.js 22 LTS for Baileys v7)
+# Install system dependencies (FFmpeg for video mastering, DejaVu TrueType fonts for Hausa Studio Frame, curl, git, Node.js 22 LTS)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    fonts-dejavu-core \
     curl \
     git \
     ca-certificates \

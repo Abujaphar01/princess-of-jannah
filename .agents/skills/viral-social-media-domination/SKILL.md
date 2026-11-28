@@ -42,6 +42,7 @@ ffmpeg -y -i input.mp4 -map_metadata -1 -map_chapters -1 \
 ```
 
 - **Metadata & Chapter Strip (`-map_metadata -1 -map_chapters -1`):** Wipes hidden social-platform trace headers.
+- **Copied Facebook Link Studio Remaster (`is_facebook_source_url`):** Automatically wraps `facebook.com` / `fb.watch` clips in a `720x1280` Princess of Jannah Studio Frame (blurred emerald-dark backdrop + `6%` top/bottom watermark trim + centered HD viewport + gold `PRINCESS OF JANNAH` badge & Hausa topic banner + bottom follow bar, never `hflip`) paired with Halal Studio Vocal Remastering (`+3%` vocal presence pitch/rate + `+2%` cadence + `18ms` studio warmth) to defeat Meta's `TMK+PDQF` duplicate throttle.
 - **Anti-Duplicate Visual Reframing (`crop` + Lanczos `720p–1080p` HD + `eq`):** Shifts spatial macroblocks by 4% and guarantees crisp vertical HD (`720x1280` / `1080x1920`) without cutting video duration.
 - **Leading Dead-Air Removal (`silenceremove`):** Strips opening silence so the scholar's voice hits immediately at `0.0s`.
 - **Low-End Rumble Cut (`highpass=f=85`):** Removes microphone stand hum, AC noise, and wind rumble below 85Hz.

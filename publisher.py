@@ -315,7 +315,13 @@ def _ensure_local_video(item: dict) -> str:
 
     try:
         from viral_growth import master_video_for_retention
-        master_video_for_retention(local_target, is_shared_link=bool(item.get("is_shared_link", False)))
+        master_video_for_retention(
+            local_target,
+            is_shared_link=bool(item.get("is_shared_link", False)),
+            source_url=item.get("source_url", ""),
+            caption_text=item.get("caption", ""),
+            scholar_name=item.get("scholar", ""),
+        )
     except Exception:
         pass
 
