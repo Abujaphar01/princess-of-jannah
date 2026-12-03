@@ -1,7 +1,7 @@
 import json
 import time
 from datetime import datetime
-from config import POST_TIMES, QUEUE_FILE, HISTORY_FILE, now_wat
+from config import POST_TIMES, QUEUE_FILE, HISTORY_FILE, now_wat, safe_read_json_list
 from discover import discover_and_refill
 from publisher import publish_next_in_queue
 from viral_growth import get_adaptive_wat_schedule
@@ -23,15 +23,10 @@ def get_due_or_missed_slot_today(active_slots: list[str]) -> str | None:
 
     published_today = []
     if HISTORY_FILE.exists():
-        try:
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                history = json.load(f)
-            for item in history:
-                pub_at = item.get("published_at", "")
-                if pub_at.startswith(today_str):
-                    published_today.append(pub_at)
-        except Exception:
-            pass
+        for item in safe_read_json_list(HISTORY_FILE):
+            pub_at = item.get("published_at", "")
+            if pub_at.startswith(today_str):
+                published_today.append(pub_at)
 
     if len(published_today) >= len(passed_slots):
         return None
@@ -50,8 +45,7 @@ def get_due_or_missed_slot_today(active_slots: list[str]) -> str | None:
 
 
 def get_queue_status():
-    with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-        queue = json.load(f)
+    queue = safe_read_json_list(QUEUE_FILE)
     pending = [q for q in queue if q.get("status") == "pending"]
     return len(pending)
 

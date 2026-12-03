@@ -66,13 +66,71 @@ HISTORY_FILE = DATA_DIR / "history.json"
 SCHOLARS_FILE = DATA_DIR / "scholars.json"
 ANALYTICS_CACHE_FILE = DATA_DIR / "analytics_cache.json"
 
+
+def atomic_write_json(path: Path, data) -> None:
+    """
+    Writes JSON atomically via /tmp + shutil.move so disk pressure or process restarts
+    can NEVER leave queue.json or history.json half-written/corrupted.
+    """
+    import shutil
+    import tempfile
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = Path(tempfile.gettempdir()) / f"poj_{path.name}_{os.getpid()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    shutil.move(str(tmp_path), str(path))
+
+
+def safe_read_json_list(path: Path) -> list:
+    """
+    Reads a JSON list safely. If the file was truncated mid-write (e.g. Errno 28),
+    automatically salvages all complete JSON objects from the prefix and repairs the file!
+    """
+    path = Path(path)
+    if not path.exists():
+        return []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+        if not raw:
+            atomic_write_json(path, [])
+            return []
+        data = json.loads(raw)
+        return data if isinstance(data, list) else []
+    except Exception as e:
+        print(f"[SELF-HEAL] Repairing corrupted JSON file {path.name} ({e})...")
+        salvaged = []
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            decoder = json.JSONDecoder()
+            idx = raw.find("{")
+            while idx != -1 and idx < len(raw):
+                try:
+                    obj, end_idx = decoder.raw_decode(raw, idx)
+                    if isinstance(obj, dict) and obj.get("id"):
+                        salvaged.append(obj)
+                    idx = raw.find("{", end_idx)
+                except json.JSONDecodeError:
+                    break
+            atomic_write_json(path, salvaged)
+            print(f"[SELF-HEAL] Recovered {len(salvaged)} valid item(s) in {path.name}!")
+        except Exception as e2:
+            print(f"[SELF-HEAL] Resetting unreadable {path.name}: {e2}")
+            try:
+                atomic_write_json(path, salvaged)
+            except Exception:
+                pass
+        return salvaged
+
+
 if not QUEUE_FILE.exists():
-    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-        json.dump([], f, indent=2)
+    atomic_write_json(QUEUE_FILE, [])
 
 if not HISTORY_FILE.exists():
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump([], f, indent=2)
+    atomic_write_json(HISTORY_FILE, [])
 
 
 def pull_state_from_github() -> bool:

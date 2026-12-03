@@ -10,6 +10,8 @@ from config import (
     HISTORY_FILE,
     MEDIA_DIR,
     now_wat,
+    safe_read_json_list,
+    atomic_write_json,
 )
 from downloader import download_media_to_path
 
@@ -330,8 +332,7 @@ def _ensure_local_video(item: dict) -> str:
 
 
 def publish_next_in_queue():
-    with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-        queue = json.load(f)
+    queue = safe_read_json_list(QUEUE_FILE)
 
     if not queue:
         print("[!] Queue is empty. No videos to publish.")
@@ -365,8 +366,7 @@ def publish_next_in_queue():
             item["status"] = "already_live"
             item["fb_video_id"] = existing_live_id
             queue.pop(item_index)
-            with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-                json.dump(queue, f, indent=2, ensure_ascii=False)
+            atomic_write_json(QUEUE_FILE, queue)
             continue
         break
 
@@ -384,16 +384,24 @@ def publish_next_in_queue():
         item["fb_type"] = result.get("type")
 
         # Save to history
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            history = json.load(f)
+        history = safe_read_json_list(HISTORY_FILE)
         history.append(item)
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2, ensure_ascii=False)
+        atomic_write_json(HISTORY_FILE, history)
 
         # Remove from queue
         queue.pop(item_index)
-        with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-            json.dump(queue, f, indent=2, ensure_ascii=False)
+        atomic_write_json(QUEUE_FILE, queue)
+
+        # Free disk space once published to both Reels + Story
+        try:
+            p_vid = Path(resolved_video_path)
+            if p_vid.exists():
+                p_vid.unlink(missing_ok=True)
+            direct_bak = Path("/app/auth_info_baileys/_persistent_state/direct_uploads") / p_vid.name
+            if direct_bak.exists():
+                direct_bak.unlink(missing_ok=True)
+        except Exception:
+            pass
 
         from config import sync_state_to_github
         sync_state_to_github(f"Auto: Published Reel [{item['id']}] -> FB {item.get('fb_video_id')} [skip ci]")
@@ -412,8 +420,7 @@ def publish_next_in_queue():
             item["status"] = "failed"
             item["error"] = err_str
         queue[item_index] = item
-        with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-            json.dump(queue, f, indent=2, ensure_ascii=False)
+        atomic_write_json(QUEUE_FILE, queue)
         return None
 
 

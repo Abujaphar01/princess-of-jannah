@@ -21,6 +21,8 @@ from config import (
     now_wat,
     pull_state_from_github,
     sync_state_to_github,
+    safe_read_json_list,
+    atomic_write_json,
 )
 from publisher import publish_next_in_queue
 from downloader import (
@@ -54,25 +56,11 @@ DAYS_HAUSA = [
 
 
 def _load_queue():
-    if QUEUE_FILE.exists():
-        try:
-            with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, list) else []
-        except Exception:
-            return []
-    return []
+    return safe_read_json_list(QUEUE_FILE)
 
 
 def _load_history():
-    if HISTORY_FILE.exists():
-        try:
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, list) else []
-        except Exception:
-            return []
-    return []
+    return safe_read_json_list(HISTORY_FILE)
 
 
 def compute_scheduled_slot_for_queue_position(queue_position: int) -> str:
@@ -153,8 +141,7 @@ def _vip_insert_into_queue(item: dict) -> tuple[list[dict], int]:
         else:
             break
     queue.insert(insert_idx, item)
-    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-        json.dump(queue, f, indent=2, ensure_ascii=False)
+    atomic_write_json(QUEUE_FILE, queue)
     return queue, insert_idx + 1
 
 
@@ -197,8 +184,7 @@ def ingest_whatsapp_link(sender_phone: str, source_url: str, extra_text: str = "
         for q in queue:
             if q.get("id") == item["id"]:
                 q["caption"] = item["caption"]
-        with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-            json.dump(queue, f, indent=2, ensure_ascii=False)
+        atomic_write_json(QUEUE_FILE, queue)
         sync_state_to_github(f"Auto: Update custom WhatsApp caption for [{item['id']}] [skip ci]")
 
     caption_preview = item.get("caption", "").split("\n")[0][:110]
@@ -322,6 +308,14 @@ def ingest_whatsapp_video(sender_phone: str, video_path: str, raw_caption: str =
 
     audio_mastered = master_video_for_retention(output_path, is_shared_link=True)
     duration = _probe_video_duration_sec(output_path)
+
+    # Persist direct WhatsApp video uploads across container redeploys until published
+    direct_backup_dir = Path("/app/auth_info_baileys/_persistent_state/direct_uploads")
+    if direct_backup_dir.exists():
+        try:
+            shutil.copy2(output_path, direct_backup_dir / output_filename)
+        except Exception:
+            pass
 
     clean_raw = (raw_caption or "").strip()
     if len(clean_raw) > 0:

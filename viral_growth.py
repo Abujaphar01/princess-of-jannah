@@ -20,6 +20,8 @@ from config import (
     MIN_REEL_DURATION_SEC,
     MAX_REEL_DURATION_SEC,
     now_wat,
+    safe_read_json_list,
+    atomic_write_json,
 )
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -535,10 +537,13 @@ def master_video_for_retention(
         print("[!] FFmpeg binary not found; skipping audio/retention mastering.")
         return False
 
+    import tempfile
+
     orig_w, orig_h, has_audio = _probe_video_info(ffmpeg_exe, target)
     use_fb_studio = is_facebook_source_url(source_url)
-    temp_out = target.with_suffix(".mastered.mp4")
-    overlay_png = target.with_suffix(".studio_overlay.png")
+    tmp_dir = Path(tempfile.gettempdir())
+    temp_out = tmp_dir / f"poj_{target.stem}_{os.getpid()}.mastered.mp4"
+    overlay_png = tmp_dir / f"poj_{target.stem}_{os.getpid()}.studio_overlay.png"
 
     try:
         if use_fb_studio:
@@ -677,7 +682,7 @@ def master_video_for_retention(
 
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 50_000:
-            temp_out.replace(target)
+            shutil.move(str(temp_out), str(target))
             print(f"[+] Mastering complete: {target.name} ({target.stat().st_size / (1024*1024):.2f} MB)")
             return True
         else:
@@ -930,8 +935,7 @@ def optimize_existing_queue() -> int:
     if not QUEUE_FILE.exists():
         return 0
 
-    with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-        queue = json.load(f)
+    queue = safe_read_json_list(QUEUE_FILE)
 
     with open(SCHOLARS_FILE, "r", encoding="utf-8") as f:
         raw_scholars = json.load(f)
@@ -984,9 +988,8 @@ def optimize_existing_queue() -> int:
             if not local_v.exists():
                 from config import MEDIA_DIR
                 local_v = MEDIA_DIR / Path(vpath).name
-            # If upgrading an already v2-mastered Facebook clip to Studio Frame v3, re-fetch clean source first
-            # so crop/audio shifts are never stacked twice
-            if is_fb_src and item.get("hd_v2_mastered") and src_url.startswith("http"):
+            # Fetch clean HD stream into spacious /tmp media_vault if missing or upgrading from v2 -> Studio Frame v3
+            if (not local_v.exists() or (is_fb_src and item.get("hd_v2_mastered"))) and src_url.startswith("http"):
                 from downloader import download_media_to_path
                 download_media_to_path(src_url, local_v)
 
@@ -1002,14 +1005,11 @@ def optimize_existing_queue() -> int:
                     item["hd_v2_mastered"] = True
                     if is_fb_src:
                         item["studio_v3_mastered"] = True
-                    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-                        json.dump(queue, f, indent=2, ensure_ascii=False)
+                    atomic_write_json(QUEUE_FILE, queue)
 
         upgraded += 1
 
-    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-        json.dump(queue, f, indent=2, ensure_ascii=False)
-
+    atomic_write_json(QUEUE_FILE, queue)
     return upgraded
 
 

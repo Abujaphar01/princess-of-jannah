@@ -15,9 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install Python requirements first for layer caching
+# Install Python requirements (always upgrade yt-dlp to latest for YouTube cloud compatibility)
 COPY requirements.txt /app/
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -U pip yt-dlp && pip install --no-cache-dir -r requirements.txt
 
 # Install Node.js dependencies for Baileys WhatsApp Bot
 COPY package.json package-lock.json* /app/

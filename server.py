@@ -24,6 +24,7 @@ from config import (
     HISTORY_FILE,
     POST_TIMES,
     now_wat,
+    safe_read_json_list,
 )
 from scheduler import auto_post_once, get_queue_status, get_due_or_missed_slot_today
 from whatsapp_pipeline import compute_scheduled_slot_for_queue_position
@@ -117,11 +118,7 @@ def background_fallback_reserve_maintainer(target_fallback: int = 4):
     while True:
         try:
             pull_state_from_github()
-            try:
-                with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-                    q = json.load(f)
-            except Exception:
-                q = []
+            q = safe_read_json_list(QUEUE_FILE)
             wa_pending = [x for x in q if x.get("status") == "pending" and x.get("is_shared_link")]
             fb_pending = [x for x in q if x.get("status") == "pending" and not x.get("is_shared_link")]
             # Only top up fallback reserve when WhatsApp queue is empty and fallback < target_fallback
@@ -400,11 +397,7 @@ def view_qr():
 
 @app.get("/queue", response_class=HTMLResponse)
 def view_queue():
-    try:
-        with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-            queue = json.load(f)
-    except Exception:
-        queue = []
+    queue = safe_read_json_list(QUEUE_FILE)
 
     rows = ""
     for idx, item in enumerate(queue, 1):

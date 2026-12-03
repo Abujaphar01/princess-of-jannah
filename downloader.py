@@ -7,7 +7,17 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from config import MEDIA_DIR, QUEUE_FILE, HISTORY_FILE, SCHOLARS_FILE, PAGE_ID, PAGE_ACCESS_TOKEN, now_wat
+from config import (
+    MEDIA_DIR,
+    QUEUE_FILE,
+    HISTORY_FILE,
+    SCHOLARS_FILE,
+    PAGE_ID,
+    PAGE_ACCESS_TOKEN,
+    now_wat,
+    safe_read_json_list,
+    atomic_write_json,
+)
 
 _LIVE_FB_FP_CACHE = {"ts": 0.0, "fps": set()}
 
@@ -333,7 +343,13 @@ def download_media_to_path(url: str, output_path: Path) -> bool:
     ffmpeg_bin = find_ffmpeg_location()
     print(f"[*] Downloading HD video to: {output_path}")
 
-    yt_extra = ["--extractor-args", "youtube:player_client=android_vr,tv,web"] if __import__("os").environ.get("GITHUB_ACTIONS") else []
+    is_cloud = bool(
+        __import__("os").environ.get("GITHUB_ACTIONS")
+        or __import__("os").environ.get("RAILWAY_ENVIRONMENT")
+        or __import__("os").name != "nt"
+    )
+    is_yt = "youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()
+    yt_extra = ["--extractor-args", "youtube:player_client=android_vr,tv,mweb,web"] if (is_cloud and is_yt) else []
     hd_format = (
         "bestvideo[width<=1920][height<=1920][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
         "bestvideo[width<=1920][height<=1920][ext=mp4]+bestaudio[ext=m4a]/"
@@ -382,7 +398,13 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
     scholars = load_scholars()
     target_url = resolve_shared_url(url)
 
-    yt_extra = ["--extractor-args", "youtube:player_client=android_vr,tv,web"] if __import__("os").environ.get("GITHUB_ACTIONS") else []
+    is_cloud = bool(
+        __import__("os").environ.get("GITHUB_ACTIONS")
+        or __import__("os").environ.get("RAILWAY_ENVIRONMENT")
+        or __import__("os").name != "nt"
+    )
+    is_yt = "youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()
+    yt_extra = ["--extractor-args", "youtube:player_client=android_vr,tv,mweb,web"] if (is_cloud and is_yt) else []
     print(f"[*] Extracting metadata for: {target_url}")
     cmd_meta = [
         "yt-dlp",
@@ -480,8 +502,7 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
         "status": "pending",
     }
 
-    with open(QUEUE_FILE, "r", encoding="utf-8") as f:
-        queue = json.load(f)
+    queue = safe_read_json_list(QUEUE_FILE)
 
     if is_shared_link:
         # VIP Priority: insert WhatsApp-shared links BEFORE all auto-discovered items
@@ -495,8 +516,7 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
     else:
         queue.append(item)
 
-    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-        json.dump(queue, f, indent=2, ensure_ascii=False)
+    atomic_write_json(QUEUE_FILE, queue)
 
     from config import sync_state_to_github
     sync_state_to_github(f"Auto: Queue video [{unique_id}] for {item['scholar']} [skip ci]")
