@@ -944,6 +944,11 @@ def optimize_existing_queue() -> int:
 
     upgraded = 0
     for idx, item in enumerate(queue):
+        if item.get("status") == "failed" and item.get("source_url") and not item.get("retried_after_disk_fix"):
+            item["status"] = "pending"
+            item["retried_after_disk_fix"] = True
+            item.pop("error", None)
+            atomic_write_json(QUEUE_FILE, queue)
         if item.get("status") != "pending":
             continue
 

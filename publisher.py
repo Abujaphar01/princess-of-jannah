@@ -413,7 +413,10 @@ def publish_next_in_queue():
         print(f"[X] Failed to publish [{item['id']}]: {err_str}")
         # If failure is due to an expired OAuth token (code 190) or transient network error,
         # keep the item as 'pending' at the front of the queue so it is not skipped!
-        if "190" in err_str or "access token" in err_str.lower() or "OAuthException" in err_str or "Connection" in err_str:
+        if any(
+            k in err_str.lower()
+            for k in ("190", "access token", "oauthexception", "connection", "no space left", "errno 28", "timed out")
+        ):
             item["status"] = "pending"
             item["last_error"] = err_str
         else:
