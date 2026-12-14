@@ -10,22 +10,27 @@ from viral_growth import get_adaptive_wat_schedule
 def get_due_or_missed_slot_today(active_slots: list[str]) -> str | None:
     """
     Checks if a scheduled WAT slot is currently due OR was missed earlier today
-    while the laptop was asleep. Enforces a minimum 45-minute cooldown between
-    posts so multiple missed slots are spaced out safely.
+    (or overnight if >12h passed without any post on Facebook).
+    Enforces a minimum 45-minute cooldown between posts so multiple missed slots are spaced out safely.
     """
     now = now_wat()
     today_str = now.strftime("%Y-%m-%d")
     current_hhmm = now.strftime("%H:%M")
+    first_slot = min(active_slots) if active_slots else "06:30"
 
     passed_slots = sorted([s for s in active_slots if s <= current_hhmm])
     if not passed_slots:
+        # Early morning window (before 06:30 WAT): if yesterday's evening slots were missed
+        # (>12 hours since any Facebook post) and we still have >=2h before 06:30 WAT, fire 1 catch-up post!
+        if current_hhmm <= "04:30" and not _was_posted_recently_on_facebook(min_gap_sec=43200):
+            return f"{today_str}_overnight_catchup"
         return None
 
     published_today = []
     if HISTORY_FILE.exists():
         for item in safe_read_json_list(HISTORY_FILE):
             pub_at = item.get("published_at", "")
-            if pub_at.startswith(today_str):
+            if pub_at.startswith(today_str) and pub_at[11:16] >= first_slot:
                 published_today.append(pub_at)
 
     if len(published_today) >= len(passed_slots):

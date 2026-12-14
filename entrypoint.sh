@@ -74,9 +74,36 @@ if [ -n "$GITHUB_TOKEN" ]; then
 fi
 
 # Start FastAPI Web Dashboard (/qr, /queue, /bot-logs) + 24/7 WAT Auto-Scheduler
+# Wrapped in a self-healing supervisor loop + local /health watchdog so uvicorn NEVER stays down!
 PORT=${PORT:-10000}
-echo "[+] Starting FastAPI Dashboard & 24/7 WAT Scheduler on port ${PORT}..."
-uvicorn server:app --host 0.0.0.0 --port ${PORT} &
+echo "[+] Starting Supervised FastAPI Dashboard & 24/7 WAT Scheduler on port ${PORT}..."
+(
+  while true; do
+    uvicorn server:app --host 0.0.0.0 --port ${PORT} --timeout-keep-alive 30
+    echo "[!] uvicorn server:app exited ($?); restarting in 3s..."
+    sleep 3
+  done
+) &
+
+# Local HTTP /health Watchdog: auto-recovers uvicorn if it ever freezes or stops responding
+(
+  sleep 45
+  FAILS=0
+  while true; do
+    if curl -fsS --max-time 12 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+      FAILS=0
+    else
+      FAILS=$((FAILS + 1))
+      echo "[WATCHDOG] /health check failed (${FAILS}/3)"
+      if [ "$FAILS" -ge 3 ]; then
+        echo "[WATCHDOG] Restarting unresponsive uvicorn process..."
+        python -c "import os, signal; [os.kill(int(p), signal.SIGKILL) for p in os.listdir('/proc') if p.isdigit() and 'uvicorn' in open(f'/proc/{p}/cmdline','rb').read().decode('utf-8','ignore')]" 2>/dev/null || true
+        FAILS=0
+      fi
+    fi
+    sleep 60
+  done
+) &
 
 # Start the WhatsApp Multi-Device Bot Daemon in a self-healing supervisor loop
 echo "[+] Starting WhatsApp Bot Daemon for group: Princess of Jannah Posts..."

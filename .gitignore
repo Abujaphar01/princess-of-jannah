@@ -16,4 +16,6 @@ media_vault/*.mastered.mp4
 data/analytics_cache.json
 data/invited_state.json
 data/processed_wa_msgs.json
+data/fb_browser_profile/
+data/fb_chrome_profile/
 .DS_Store
