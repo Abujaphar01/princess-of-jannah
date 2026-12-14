@@ -75,10 +75,11 @@ def _find_existing_live_facebook_post(caption: str, source_video_id: str = "") -
     return None
 
 
-def publish_reel_to_facebook(video_path: str, caption: str):
+def publish_reel_to_facebook(video_path: str, caption: str, duration_sec: float = 0):
     """
-    Publishes a video directly as a Facebook Reel using the official Meta Resumable Video Reels API.
-    Falls back to /{page_id}/videos if video_reels endpoint encounters an issue.
+    Publishes a video to Facebook using zero-RAM disk streaming:
+    - Videos <= 90s: Native Facebook Reels API (/{page_id}/video_reels).
+    - Videos > 90s (or fallback): Standard Page Video API (/{page_id}/videos), avoiding uploading large lectures twice.
     """
     if not PAGE_ID or not PAGE_ACCESS_TOKEN or PAGE_ID == "your_page_id_here":
         raise ValueError("PAGE_ID or PAGE_ACCESS_TOKEN is missing or not configured in .env file.")
@@ -88,69 +89,70 @@ def publish_reel_to_facebook(video_path: str, caption: str):
         raise FileNotFoundError(f"Video file not found at: {video_path}")
 
     file_size = os.path.getsize(video_file)
-    print(f"[*] Starting Facebook Reel upload: {video_file.name} ({file_size / (1024*1024):.2f} MB)")
+    print(f"[*] Starting Facebook upload: {video_file.name} ({file_size / (1024*1024):.2f} MB, dur={duration_sec}s)")
 
     # -------------------------------------------------------------
-    # Method A: Meta Graph API /video_reels (Native Facebook Reels)
+    # Method A: Meta Graph API /video_reels (for Reels <= 95s & <= 150MB)
     # -------------------------------------------------------------
-    try:
-        print("[*] Initializing Reel upload session...")
-        init_url = f"{BASE_GRAPH_URL}/{PAGE_ID}/video_reels"
-        init_payload = {
-            "upload_phase": "start",
-            "access_token": PAGE_ACCESS_TOKEN,
-        }
-        r_init = requests.post(init_url, data=init_payload, timeout=30)
-        init_data = r_init.json()
-
-        if "video_id" in init_data and "upload_url" in init_data:
-            video_id = init_data["video_id"]
-            upload_url = init_data["upload_url"]
-            print(f"[+] Reel session initialized! Video ID: {video_id}")
-
-            # Upload binary
-            print("[*] Uploading video binary data...")
-            with open(video_file, "rb") as f:
-                video_bytes = f.read()
-
-            upload_headers = {
-                "Authorization": f"OAuth {PAGE_ACCESS_TOKEN}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
-            }
-            r_upload = requests.post(upload_url, headers=upload_headers, data=video_bytes, timeout=300)
-            upload_res = r_upload.json()
-            print(f"[+] Binary upload response: {upload_res}")
-
-            # Finish and publish
-            print("[*] Finalizing and publishing Reel...")
-            finish_payload = {
-                "upload_phase": "finish",
-                "video_id": video_id,
-                "video_state": "PUBLISHED",
-                "description": caption,
+    if (not duration_sec or float(duration_sec) <= 95) and file_size <= 150 * 1024 * 1024:
+        try:
+            print("[*] Initializing Reel upload session...")
+            init_url = f"{BASE_GRAPH_URL}/{PAGE_ID}/video_reels"
+            init_payload = {
+                "upload_phase": "start",
                 "access_token": PAGE_ACCESS_TOKEN,
             }
-            r_finish = requests.post(init_url, data=finish_payload, timeout=60)
-            finish_res = r_finish.json()
+            r_init = requests.post(init_url, data=init_payload, timeout=30)
+            init_data = r_init.json()
 
-            if finish_res.get("success") is True or "video_id" in finish_res:
-                print(f"[OK] Successfully published Reel! Video ID: {video_id}")
-                return {"success": True, "video_id": video_id, "type": "reel", "response": finish_res}
-            else:
-                print(f"[!] Reels finish phase returned non-success: {finish_res}, falling back to standard video post...")
-    except Exception as e:
-        print(f"[!] Reels API attempt failed: {e}. Checking if Reel already landed on Facebook before fallback...")
-        existing_after_err = _find_existing_live_facebook_post(caption)
-        if existing_after_err:
-            print(f"[DEDUP GUARD] Reel already published despite finish timeout ({existing_after_err}); skipping fallback!")
-            return {"success": True, "video_id": existing_after_err, "type": "reel", "response": {"recovered": True}}
+            if "video_id" in init_data and "upload_url" in init_data:
+                video_id = init_data["video_id"]
+                upload_url = init_data["upload_url"]
+                print(f"[+] Reel session initialized! Video ID: {video_id}")
+
+                # Stream binary directly from disk (0 MB RAM spike!)
+                print("[*] Streaming video binary data from disk...")
+                upload_headers = {
+                    "Authorization": f"OAuth {PAGE_ACCESS_TOKEN}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                    "Content-Type": "application/octet-stream",
+                }
+                with open(video_file, "rb") as f:
+                    r_upload = requests.post(upload_url, headers=upload_headers, data=f, timeout=360)
+                upload_res = r_upload.json()
+                print(f"[+] Binary upload response: {upload_res}")
+
+                # Finish and publish
+                print("[*] Finalizing and publishing Reel...")
+                finish_payload = {
+                    "upload_phase": "finish",
+                    "video_id": video_id,
+                    "video_state": "PUBLISHED",
+                    "description": caption,
+                    "access_token": PAGE_ACCESS_TOKEN,
+                }
+                r_finish = requests.post(init_url, data=finish_payload, timeout=60)
+                finish_res = r_finish.json()
+
+                if finish_res.get("success") is True or "video_id" in finish_res:
+                    print(f"[OK] Successfully published Reel! Video ID: {video_id}")
+                    return {"success": True, "video_id": video_id, "type": "reel", "response": finish_res}
+                else:
+                    print(f"[!] Reels finish phase returned non-success: {finish_res}, falling back to standard video post...")
+        except Exception as e:
+            print(f"[!] Reels API attempt failed: {e}. Checking if Reel already landed on Facebook before fallback...")
+            existing_after_err = _find_existing_live_facebook_post(caption)
+            if existing_after_err:
+                print(f"[DEDUP GUARD] Reel already published despite finish timeout ({existing_after_err}); skipping fallback!")
+                return {"success": True, "video_id": existing_after_err, "type": "reel", "response": {"recovered": True}}
+    else:
+        print(f"[*] Video is >95s ({duration_sec}s) or >150MB; uploading directly via /{PAGE_ID}/videos...")
 
     # -------------------------------------------------------------
-    # Method B: Fallback to /{page_id}/videos (Standard Video Upload)
+    # Method B: /{page_id}/videos (Standard Video Upload — supports >90s full videos)
     # -------------------------------------------------------------
-    print("[*] Executing fallback upload via /{page_id}/videos...")
+    print("[*] Executing upload via /{page_id}/videos...")
     video_endpoint = f"{BASE_GRAPH_URL}/{PAGE_ID}/videos"
     with open(video_file, "rb") as f:
         files = {"source": (video_file.name, f, "video/mp4")}
@@ -158,7 +160,7 @@ def publish_reel_to_facebook(video_path: str, caption: str):
             "description": caption,
             "access_token": PAGE_ACCESS_TOKEN,
         }
-        r_vid = requests.post(video_endpoint, data=data, files=files, timeout=300)
+        r_vid = requests.post(video_endpoint, data=data, files=files, timeout=600)
         vid_res = r_vid.json()
 
     if "id" in vid_res:
@@ -189,16 +191,14 @@ def _upload_story_binary(story_file: Path) -> str | None:
     upload_url = init_resp["upload_url"]
     file_size = os.path.getsize(story_file)
 
-    with open(story_file, "rb") as f:
-        video_bytes = f.read()
-
     headers = {
         "Authorization": f"OAuth {PAGE_ACCESS_TOKEN}",
         "offset": "0",
         "file_size": str(file_size),
         "Content-Type": "application/octet-stream",
     }
-    upload_resp = requests.post(upload_url, headers=headers, data=video_bytes, timeout=300).json()
+    with open(story_file, "rb") as f:
+        upload_resp = requests.post(upload_url, headers=headers, data=f, timeout=300).json()
     if not upload_resp.get("success", False):
         print(f"[!] Story binary upload returned non-success: {upload_resp}")
         return None
@@ -311,8 +311,12 @@ def _ensure_local_video(item: dict) -> str:
     if not source_url:
         raise FileNotFoundError(f"Video file missing ({video_path}) and no source_url available to re-download.")
 
+    dur_val = float(item.get("duration") or 0)
+    if dur_val > 1800:
+        raise RuntimeError(f"Skipping multi-hour livestream ({int(dur_val)}s > 1800s max Reel/Video limit) to protect queue.")
+
     print(f"[*] Local file missing ({local_target.name}). Re-downloading from source_url: {source_url}")
-    if not download_media_to_path(source_url, local_target):
+    if not download_media_to_path(source_url, local_target, duration_sec=dur_val):
         raise FileNotFoundError(f"Failed to re-download missing video from: {source_url}")
 
     try:
@@ -357,6 +361,13 @@ def publish_next_in_queue():
 
         item_index, item = chosen_list[0]
 
+        if float(item.get("duration") or 0) > 1800:
+            print(f"[OVERSIZE GUARD] Skipping >30m livestream [{item['id']}] ({item.get('duration')}s) so short Reels queue never stalls.")
+            item["status"] = "skipped_livestream"
+            queue[item_index] = item
+            atomic_write_json(QUEUE_FILE, queue)
+            continue
+
         existing_live_id = _find_existing_live_facebook_post(
             item.get("caption", ""),
             str(item.get("source_video_id") or ""),
@@ -375,7 +386,7 @@ def publish_next_in_queue():
 
     try:
         resolved_video_path = _ensure_local_video(item)
-        result = publish_reel_to_facebook(resolved_video_path, item["caption"])
+        result = publish_reel_to_facebook(resolved_video_path, item["caption"], duration_sec=float(item.get("duration") or 0))
         story_id = publish_story_to_facebook(resolved_video_path, int(item.get("duration") or 0))
         item["status"] = "published"
         item["published_at"] = now_wat().isoformat()

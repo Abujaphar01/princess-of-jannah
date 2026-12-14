@@ -135,18 +135,38 @@ def background_fallback_reserve_maintainer(target_fallback: int = 4):
 
 def background_studio_queue_upgrader():
     """
-    Upgrades any pending Facebook-sourced videos in data/queue.json to the full
-    Princess of Jannah Studio Frame + Halal Vocal Remaster (studio_v3_mastered) on startup.
+    Lightweight metadata-only queue sanitizer on boot (resets transient disk failures & cleans captions).
+    Actual HD download + Studio Frame FFmpeg mastering runs just-in-time 1-by-1 in publisher.py
+    so startup never races with the scheduler or downloads 30+ videos concurrently!
     """
-    from viral_growth import optimize_existing_queue
+    from config import atomic_write_json
+    from downloader import clean_caption, load_scholars
 
-    time.sleep(8)
+    time.sleep(3)
     try:
-        count = optimize_existing_queue()
-        if count:
-            append_server_log(f"[STUDIO REMASTER] Verified/upgraded {count} pending queue item(s) to Studio Frame HD.")
+        queue = safe_read_json_list(QUEUE_FILE)
+        scholars = {s["id"]: s for s in load_scholars() if isinstance(s, dict) and "id" in s}
+        changed = 0
+        for item in queue:
+            if item.get("status") == "failed" and item.get("source_url") and not item.get("retried_after_disk_fix"):
+                if float(item.get("duration") or 0) <= 1800:
+                    item["status"] = "pending"
+                    item["retried_after_disk_fix"] = True
+                    item.pop("error", None)
+                    changed += 1
+            if item.get("status") == "pending" and item.get("is_shared_link"):
+                sid = item.get("scholar_id", "")
+                sch = scholars.get(sid) if sid and sid != "unknown" else None
+                old_c = item.get("caption", "")
+                new_c = clean_caption(old_c, old_c, sch, is_shared_link=True, seed_key=item.get("source_video_id") or item.get("id", ""))
+                if new_c != old_c:
+                    item["caption"] = new_c
+                    changed += 1
+        if changed:
+            atomic_write_json(QUEUE_FILE, queue)
+            append_server_log(f"[QUEUE SANITIZER] Cleaned/reactivated {changed} pending queue item(s) (just-in-time Studio Frame ready).")
     except Exception as e:
-        append_server_log(f"[STUDIO REMASTER WARN] {e}")
+        append_server_log(f"[QUEUE SANITIZER WARN] {e}")
 
 
 @asynccontextmanager
@@ -397,7 +417,7 @@ def view_qr():
 
 @app.get("/queue", response_class=HTMLResponse)
 def view_queue():
-    queue = safe_read_json_list(QUEUE_FILE)
+    queue = [q for q in safe_read_json_list(QUEUE_FILE) if q.get("status") == "pending"]
 
     rows = ""
     for idx, item in enumerate(queue, 1):

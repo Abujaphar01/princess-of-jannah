@@ -333,15 +333,17 @@ def clean_caption(raw_title, raw_description, scholar, is_shared_link=True, seed
     return caption
 
 
-def download_media_to_path(url: str, output_path: Path) -> bool:
+def download_media_to_path(url: str, output_path: Path, duration_sec: float = 0) -> bool:
     """
-    Downloads a video stream to the specified MP4 output path via yt-dlp in Full HD (up to 1080p
-    for both vertical 9:16 1080x1920 Reels and horizontal 16:9 1920x1080 videos).
+    Downloads a video stream to the specified MP4 output path via yt-dlp:
+    - Short Reels (<= 5 min): Full 1080p HD (up to 1920px).
+    - Long lectures (> 5 min): Capped at 480p/720p (<= 854px, <200MB) so 30-90 min lectures don't hit 750MB+.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     target_url = resolve_shared_url(url)
     ffmpeg_bin = find_ffmpeg_location()
-    print(f"[*] Downloading HD video to: {output_path}")
+    max_dim = 854 if (duration_sec and float(duration_sec) > 300) else 1920
+    print(f"[*] Downloading video (max_dim={max_dim}) to: {output_path}")
 
     is_cloud = bool(
         __import__("os").environ.get("GITHUB_ACTIONS")
@@ -351,10 +353,10 @@ def download_media_to_path(url: str, output_path: Path) -> bool:
     is_yt = "youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()
     yt_extra = ["--extractor-args", "youtube:player_client=android_vr,tv,mweb,web"] if (is_cloud and is_yt) else []
     hd_format = (
-        "bestvideo[width<=1920][height<=1920][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
-        "bestvideo[width<=1920][height<=1920][ext=mp4]+bestaudio[ext=m4a]/"
-        "bestvideo[width<=1920][height<=1920]+bestaudio/"
-        "best[width<=1920][height<=1920][ext=mp4]/best[ext=mp4]/best"
+        f"bestvideo[width<={max_dim}][height<={max_dim}][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[width<={max_dim}][height<={max_dim}][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[width<={max_dim}][height<={max_dim}]+bestaudio/"
+        f"best[width<={max_dim}][height<={max_dim}][ext=mp4]/best[ext=mp4]/best"
     )
 
     if ffmpeg_bin:
@@ -456,7 +458,7 @@ def download_video(url, scholar_override=None, is_shared_link=True, allow_duplic
     output_filename = f"{scholar['id'] if scholar else 'scholar'}_{unique_id}.mp4"
     output_path = MEDIA_DIR / output_filename
 
-    if not download_media_to_path(target_url, output_path):
+    if not download_media_to_path(target_url, output_path, duration_sec=duration):
         return None
 
     from viral_growth import build_viral_caption, master_video_for_retention, is_facebook_source_url

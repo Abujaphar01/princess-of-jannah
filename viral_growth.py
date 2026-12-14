@@ -304,12 +304,13 @@ def is_facebook_source_url(url: str) -> bool:
     return any(domain in low for domain in ("facebook.com", "fb.watch", "fb.gg"))
 
 
-def _probe_video_info(ffmpeg_exe: str, video_path: Path) -> tuple[int, int, bool]:
+def _probe_video_info(ffmpeg_exe: str, video_path: Path) -> tuple[int, int, bool, float]:
     """
-    Probes (width, height, has_audio) of the video file via FFmpeg stderr.
+    Probes (width, height, has_audio, duration_sec) of the video file via FFmpeg stderr.
     """
     w, h = 720, 1280
     has_audio = False
+    dur_sec = 0.0
     try:
         probe = subprocess.run(
             [ffmpeg_exe, "-i", str(video_path)],
@@ -319,6 +320,9 @@ def _probe_video_info(ffmpeg_exe: str, video_path: Path) -> tuple[int, int, bool
         )
         stderr = probe.stderr or ""
         has_audio = "Audio:" in stderr
+        dm = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", stderr)
+        if dm:
+            dur_sec = int(dm.group(1)) * 3600 + int(dm.group(2)) * 60 + float(dm.group(3))
         for line in stderr.splitlines():
             if "Video:" in line:
                 m = re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)
@@ -327,11 +331,11 @@ def _probe_video_info(ffmpeg_exe: str, video_path: Path) -> tuple[int, int, bool
                     break
     except Exception:
         pass
-    return w, h, has_audio
+    return w, h, has_audio, dur_sec
 
 
 def _probe_video_dimensions(ffmpeg_exe: str, video_path: Path) -> tuple[int, int]:
-    w, h, _ = _probe_video_info(ffmpeg_exe, video_path)
+    w, h, _, _ = _probe_video_info(ffmpeg_exe, video_path)
     return w, h
 
 
@@ -539,11 +543,32 @@ def master_video_for_retention(
 
     import tempfile
 
-    orig_w, orig_h, has_audio = _probe_video_info(ffmpeg_exe, target)
+    orig_w, orig_h, has_audio, dur_sec = _probe_video_info(ffmpeg_exe, target)
     use_fb_studio = is_facebook_source_url(source_url)
     tmp_dir = Path(tempfile.gettempdir())
     temp_out = tmp_dir / f"poj_{target.stem}_{os.getpid()}.mastered.mp4"
     overlay_png = tmp_dir / f"poj_{target.stem}_{os.getpid()}.studio_overlay.png"
+
+    # Fast-path for very long 10+ minute lectures (>600s): strip metadata instantaneously via stream copy
+    # so 30-90 minute Muhadara videos never trigger 20-minute boxblur CPU/OOM spikes!
+    if dur_sec > 600:
+        try:
+            print(f"[*] Long lecture ({int(dur_sec)}s > 600s); stripping metadata via fast stream-copy...")
+            fast_cmd = [
+                ffmpeg_exe, "-y", "-i", str(target),
+                "-map_metadata", "-1", "-map_chapters", "-1",
+                "-c", "copy", "-movflags", "+faststart", str(temp_out),
+            ]
+            r_fast = subprocess.run(fast_cmd, capture_output=True, text=True, timeout=120)
+            if r_fast.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 50_000:
+                shutil.move(str(temp_out), str(target))
+                return True
+        except Exception:
+            pass
+        finally:
+            if temp_out.exists():
+                temp_out.unlink(missing_ok=True)
+        return False
 
     try:
         if use_fb_studio:
